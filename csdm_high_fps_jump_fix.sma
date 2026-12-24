@@ -1,123 +1,130 @@
-/*
-    Plugin: High FPS Jump Fix & Air Velocity Limit
-    Version: 1.0
-
-    Description:
-    1. Fixes the ground slowdown ("stop") bug occurring at high FPS (100-1000 FPS),
-       preserving classic CS 1.6 jump physics (as if running at 100 FPS).
-    2. Disables auto-bhop (holding down jump) — jumping triggers only via single 
-       button presses, keeping manual timing and strafe skill required.
-    3. Caps horizontal velocity while airborne during dynamic flight, preventing 
-       players from accelerating uncontrollably under high sv_airaccelerate settings.
-*/
-
 #include <amxmodx>
+#include <engine>
 #include <reapi>
 
-#define PLUGIN  "High FPS Jump Fix & Air Speed Limit"
-#define VERSION "1.0"
-#define AUTHOR  "!!br0ken!!"
+#define PLUGIN  "[CSDM] FPS Jump Fix & Air Velocity Limit"
+#define VERSION "1.4"
+#define AUTHOR  "DadoDz & Assistant"
 
-// ==========================================
-//                SETTINGS
-// ==========================================
-// Maximum allowed horizontal air speed (units/sec)
-#define MAX_AIR_SPEED 300.0 
+// cstrike/addons/amxmodx/configs/amxx.cfg
+// csdm_air_maxspeed "300.0"        // Лимит скорости по XY. 0 отключает лимит.
+// csdm_air_para_bypass "1"         // 1 — без лимита с парашютом, 0 — лимит действует.
 
-// Array tracking jump button state (prevents holding jump / auto-bhop)
-new bool:g_bJumpPressed[33];
+new Float:g_flAirMaxSpeed;
+new g_iParaBypass;
+new g_pMapUseItem;
+new g_iParachute[33];
 
 public plugin_init()
 {
     register_plugin(PLUGIN, VERSION, AUTHOR);
 
-    // Hook player jump and frame logic via ReAPI
+    bind_pcvar_float(create_cvar("csdm_air_maxspeed", "300.0", FCVAR_NONE,
+        "Maximum horizontal air speed. 0 disables the cap.", true, 0.0),
+        g_flAirMaxSpeed);
+
+    bind_pcvar_num(create_cvar("csdm_air_para_bypass", "1", FCVAR_NONE,
+        "Ignore the air speed cap while parachuting.", true, 0.0, true, 1.0),
+        g_iParaBypass);
+
     RegisterHookChain(RG_CBasePlayer_Jump, "OnPlayerJump", false);
     RegisterHookChain(RG_CBasePlayer_PreThink, "OnPlayerPreThink", false);
 }
 
-// Reset state on player connect and disconnect
-public client_connect(id) g_bJumpPressed[id] = false;
-public client_disconnected(id) g_bJumpPressed[id] = false;
+public plugin_cfg()
+{
+    // К этому моменту Parachute+jump уже зарегистрировал свой квар.
+    g_pMapUseItem = get_cvar_pointer("map_use_item");
+}
 
-/*
-    Main player physics frame
-    Handles resetting jump key state and enforcing air speed limits
-*/
+public client_connect(id)
+{
+    g_iParachute[id] = 0;
+}
+
+public client_disconnected(id)
+{
+    g_iParachute[id] = 0;
+}
+
+// Parachute+jump 2.0 создаёт info_target с классом parachute,
+// задаёт ему owner и aiment, а игроку при спуске задаёт гравитацию 0.1.
+stock bool:IsParachuting(id)
+{
+    if (!g_pMapUseItem)
+        return false;
+
+    new mode = get_pcvar_num(g_pMapUseItem);
+    if (mode != 1 && mode != 3)
+        return false;
+
+    if (Float:get_entvar(id, var_gravity) != 0.1)
+        return false;
+
+    // Не обходим все объекты каждый кадр. Повторно проверяем индекс,
+    // так как движок может выдать его другому объекту после удаления.
+    new ent = g_iParachute[id];
+    if (!ent || !is_entity(ent) || !FClassnameIs(ent, "parachute")
+        || get_entvar(ent, var_owner) != id)
+    {
+        ent = find_ent_by_owner(-1, "parachute", id);
+        g_iParachute[id] = ent;
+    }
+
+    return (ent > 0 && get_entvar(ent, var_aiment) == id
+        && get_entvar(ent, var_movetype) == MOVETYPE_FOLLOW);
+}
+
 public OnPlayerPreThink(id)
 {
     if (!is_user_alive(id))
         return HC_CONTINUE;
 
-    new flags = get_entvar(id, var_flags);
-    new button = get_entvar(id, var_button);
+    if (g_flAirMaxSpeed <= 0.0 || (get_entvar(id, var_flags) & FL_ONGROUND))
+        return HC_CONTINUE;
 
-    // Reset lock once player releases the jump key
-    if (!(button & IN_JUMP))
-    {
-        g_bJumpPressed[id] = false;
-    }
+    new Float:velocity[3];
+    get_entvar(id, var_velocity, velocity);
 
-    // Process airborne physics
-    if (!(flags & FL_ONGROUND))
-    {
-        new Float:velocity[3];
-        get_entvar(id, var_velocity, velocity);
+    // Сохраняем условие из версии 1.3 для нулевой вертикальной скорости.
+    if (velocity[2] == 0.0)
+        return HC_CONTINUE;
 
-        // velocity[2] != 0.0 ensures the player is actively rising or falling,
-        // ignoring static elevation like moving platforms or ladders
-        if (velocity[2] != 0.0)
-        {
-            // Calculate pure horizontal speed (XY vector)
-            new Float:speed = floatsqroot(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+    new Float:speedSq = velocity[0] * velocity[0] + velocity[1] * velocity[1];
+    if (speedSq <= g_flAirMaxSpeed * g_flAirMaxSpeed)
+        return HC_CONTINUE;
 
-            // If horizontal speed exceeds limit, scale down X and Y vectors proportionally
-            if (speed > MAX_AIR_SPEED)
-            {
-                new Float:factor = MAX_AIR_SPEED / speed;
-                velocity[0] *= factor;
-                velocity[1] *= factor;
+    // Само нажатие +use не освобождает от ограничения.
+    new buttons = get_entvar(id, var_button);
+    if (g_iParaBypass && (buttons & IN_USE) && velocity[2] < 0.0 && IsParachuting(id))
+        return HC_CONTINUE;
 
-                set_entvar(id, var_velocity, velocity);
-            }
-        }
-    }
+    new Float:factor = g_flAirMaxSpeed / floatsqroot(speedSq);
+    velocity[0] *= factor;
+    velocity[1] *= factor;
+    set_entvar(id, var_velocity, velocity);
 
     return HC_CONTINUE;
 }
 
-/*
-    Hook triggered when a player attempts to jump
-    Bypasses GoldSrc engine speed penalty on high FPS
-*/
 public OnPlayerJump(id)
 {
-    if (!is_user_alive(id))
+    if (!is_user_alive(id) || !(get_entvar(id, var_flags) & FL_ONGROUND))
         return HC_CONTINUE;
 
-    // Block repeated execution while jump key is held down (disables auto-bhop)
-    if (g_bJumpPressed[id])
+    // На этом этапе PreThink уже вычислил новые нажатия за текущий кадр.
+    // Если пробел зажали в воздухе, при посадке нового нажатия нет.
+    // Сами кнопки не меняем, чтобы не мешать двойному прыжку.
+    if (!(get_member(id, m_afButtonPressed) & IN_JUMP))
         return HC_CONTINUE;
 
-    // Trigger only if player is touching the ground at press time
-    if (get_entvar(id, var_flags) & FL_ONGROUND)
-    {
-        // Register key press
-        g_bJumpPressed[id] = true;
+    new Float:velocity[3];
+    get_entvar(id, var_velocity, velocity);
+    velocity[2] = 250.0;
 
-        new Float:velocity[3];
-        get_entvar(id, var_velocity, velocity);
-
-        // Directly apply standard jump vertical velocity (250.0)
-        // Bypasses GoldSrc PM_PreventMegaBunnyspeed, preventing "stop" bug at 300+ FPS
-        velocity[2] = 250.0;
-
-        set_entvar(id, var_velocity, velocity);
-
-        // Force correct jumping animation playback on player model
-        set_entvar(id, var_gaitsequence, 6);
-        set_entvar(id, var_frame, 0.0);
-    }
+    set_entvar(id, var_velocity, velocity);
+    set_entvar(id, var_gaitsequence, 6);
+    set_entvar(id, var_frame, 0.0);
 
     return HC_CONTINUE;
 }
