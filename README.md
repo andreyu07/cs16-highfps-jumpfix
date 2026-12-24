@@ -1,50 +1,58 @@
 # High FPS Jump Fix for Counter-Strike 1.6
 
-This server-side AMX Mod X plugin was built to address the brief slowdown some players feel when landing at high FPS. It sets vertical speed to **250 units/s** on takeoff and leaves horizontal speed unchanged at that point. An optional cap limits horizontal speed in the air.
+**Version 1.4.2** targets the brief slowdown players can feel when landing at high FPS. This server-side AMX Mod X plugin keeps jumps manual and lets admins set separate horizontal speed limits for normal jumps and parachute descents.
 
-**Version 1.4** keeps jumps manual. If you press jump again in midair and hold it through landing, the plugin won't give you an extra hop. Release the key and press it again on the ground to jump.
+[Download the compiled plugin](https://raw.githubusercontent.com/andreyu07/cs16-highfps-jumpfix/main/csdm_high_fps_jump_fix.amxx) · [View the Pawn source](csdm_high_fps_jump_fix.sma)
 
-## Upgrading from 1.0
+## Why limit air speed?
 
-Both versions use the same filename. **Check `#define VERSION` in the [Pawn source](csdm_high_fps_jump_fix.sma) before installing.** If it reads `1.0`, the build still uses the original limit and does not support the 1.4 cvars or parachute bypass.
+Reducing the slowdown on landing lets players carry more momentum into the next jump. Without a cap, a skilled player can gain speed with each well-timed jump and air strafe. In GunGame, that can mean crossing an arena before opponents have time to react. The default **300 units/s** cap keeps manual bunny hopping and double jumps useful while limiting how much horizontal speed players can carry through the air.
 
-| Version | Name shown by the plugin | Air speed configuration |
-| --- | --- | --- |
-| 1.0 | High FPS Jump Fix & Air Speed Limit | Edit `MAX_AIR_SPEED` and recompile |
-| 1.4 | [CSDM] FPS Jump Fix & Air Velocity Limit | Change the two cvars in `amxx.cfg` |
-
-If you customized the old limit, copy that value to `csdm_air_maxspeed` when you upgrade. Load only one copy of the plugin.
-
-## Installing version 1.4
-
-Version 1.4 requires [AMX Mod X](https://www.amxmodx.org/) 1.9 or later with the Engine module, [ReGameDLL_CS](https://github.com/rehlds/ReGameDLL_CS) and [ReAPI](https://github.com/rehlds/ReAPI) 5.20 or later.
-
-1. Use [csdm_high_fps_jump_fix.amxx](csdm_high_fps_jump_fix.amxx) from a 1.4 revision, or compile the 1.4 [source](csdm_high_fps_jump_fix.sma) with the ReAPI include files for your server. Copy the resulting file to `cstrike/addons/amxmodx/plugins/`.
-2. Make sure `cstrike/addons/amxmodx/configs/plugins.ini` contains a single line for `csdm_high_fps_jump_fix.amxx`.
-3. Save the settings below in `cstrike/addons/amxmodx/configs/amxx.cfg`.
-4. Change the map or restart the server. Run `amxx plugins` and check that version `1.4` is running.
+On tall maps, a player can spend several seconds gaining speed by strafing under an open parachute. The separate **600 units/s** cap gives them room to steer and cover more ground while keeping long descents under control. For example, a player strafing at 500 units/s with an open parachute keeps that speed. Releasing **E** while still falling brings the player back to 300 units/s.
 
 ## Configuration
 
-Use these defaults in `amxx.cfg` for version 1.4.
+Add these defaults to `cstrike/addons/amxmodx/configs/amxx.cfg`. All three cvars can also be changed in the server console without recompiling.
 
 ```cfg
 csdm_air_maxspeed "300.0"
 csdm_air_para_bypass "1"
+csdm_air_para_maxspeed "600.0"
 ```
 
-| Cvar | Effect |
-| --- | --- |
-| `csdm_air_maxspeed` | Maximum horizontal speed in units/s while rising or falling. Set to `0` to keep the jump fix with no air speed cap. |
-| `csdm_air_para_bypass` | `1` suspends the cap while a compatible parachute is open. `0` keeps the cap active during parachute descents. |
+| Cvar | Default | Effect |
+| --- | ---: | --- |
+| `csdm_air_maxspeed` | `300.0` | Normal horizontal air speed limit in units/s. Set to `0` to disable this limit. A separate parachute limit can still apply. |
+| `csdm_air_para_bypass` | `1` | `1` selects the separate limit during a parachute descent. `0` applies the normal limit to everyone and ignores `csdm_air_para_maxspeed`. |
+| `csdm_air_para_maxspeed` | `600.0` | Horizontal speed limit in units/s with an open parachute when bypass is `1`. Set to `0` for unlimited parachute speed. It does not change fall speed. |
 
-The cap scales horizontal velocity without changing direction or vertical speed. It skips players on the ground and frames where vertical speed is zero. Changes to either cvar take effect without recompiling.
+**Upgrading from 1.4 or 1.4.1?** With `csdm_air_para_bypass "1"`, the new parachute limit defaults to 600 units/s even if your config only contains the two older cvars. To keep the previous unlimited parachute behavior, add `csdm_air_para_maxspeed "0"`.
 
-### Parachute compatibility
+### Example settings
 
-The optional bypass supports **Parachute+jump 2.0**. The player must be descending and holding `+use` (default **E**). The plugin also checks that `map_use_item` is `1` or `3`, player gravity is `0.1`, and a `parachute` entity belongs to and follows that player.
+| Desired behavior | `csdm_air_maxspeed` | `csdm_air_para_bypass` | `csdm_air_para_maxspeed` |
+| --- | ---: | ---: | ---: |
+| 300 normally, 600 with a parachute | 300 | 1 | 600 |
+| 300 in both cases | 300 | 0 | Ignored |
+| 300 normally, unlimited with a parachute | 300 | 1 | 0 |
+| Jump fix only, both limits off | 0 | 0 | Ignored |
 
-Holding **E** alone won't bypass the cap. Releasing it restores the cap while the player is still falling. This plugin leaves double jumps and map restrictions to other plugins.
+## How movement works
+
+- A **fresh jump press on the ground** sets vertical speed to 250 units/s and preserves horizontal velocity at takeoff. If you press jump again in midair and hold it through landing, the plugin won’t give you an extra hop.
+- While you rise or fall, the plugin scales the X and Y components together if your **horizontal speed** exceeds the active limit. This preserves direction and vertical speed. The limiter skips grounded players and frames with zero vertical speed.
+- The **parachute limit** applies only while you descend with `+use` (default **E**) held and an open `parachute` entity attached to your player. Holding **E** alone keeps the normal limit. Releasing it restores that limit immediately during descent.
+
+The plugin recognizes **Parachute+jump 2.0**. Keep your existing plugins for parachutes, double jumps and map restrictions. The jump fix and normal air speed limit work without them.
+
+## Installation
+
+Requires [AMX Mod X](https://www.amxmodx.org/) 1.9 or later with the Engine module, [ReGameDLL_CS](https://github.com/rehlds/ReGameDLL_CS) and [ReAPI](https://github.com/rehlds/ReAPI) 5.20 or later.
+
+1. Copy [csdm_high_fps_jump_fix.amxx](csdm_high_fps_jump_fix.amxx) to `cstrike/addons/amxmodx/plugins/`, replacing the previous build. To compile it yourself, use the [Pawn source](csdm_high_fps_jump_fix.sma) with the ReAPI includes for your server.
+2. List `csdm_high_fps_jump_fix.amxx` once in `cstrike/addons/amxmodx/configs/plugins.ini`. Disable any older copy installed under a different name.
+3. Save your [configuration](#configuration) in `amxx.cfg`. If upgrading from 1.0, copy your old `MAX_AIR_SPEED` value to `csdm_air_maxspeed`.
+4. Change the map or restart the server. Run `amxx plugins` in the server console and confirm that version `1.4.2` is running.
 
 ## License
 

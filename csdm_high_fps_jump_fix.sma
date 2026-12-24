@@ -3,17 +3,19 @@
 #include <reapi>
 
 #define PLUGIN  "[CSDM] FPS Jump Fix & Air Velocity Limit"
-#define VERSION "1.4"
+#define VERSION "1.4.2"
 #define AUTHOR  "DadoDz & Assistant"
 
 // cstrike/addons/amxmodx/configs/amxx.cfg
-// csdm_air_maxspeed "300.0"        // Лимит скорости по XY. 0 отключает лимит.
-// csdm_air_para_bypass "1"         // 1 — без лимита с парашютом, 0 — лимит действует.
+// csdm_air_maxspeed "300.0"       // Обычный лимит по XY. 0 — без ограничения.
+// csdm_air_para_bypass "1"        // 1 — отдельный лимит с парашютом, 0 — общий.
+// csdm_air_para_maxspeed "600.0"  // Лимит по XY с парашютом при bypass 1. 0 — без ограничения.
 
 new Float:g_flAirMaxSpeed;
+new Float:g_flParaMaxSpeed;
 new g_iParaBypass;
-new g_pMapUseItem;
 new g_iParachute[33];
+new Float:g_flNextSearch[33];
 
 public plugin_init()
 {
@@ -24,55 +26,68 @@ public plugin_init()
         g_flAirMaxSpeed);
 
     bind_pcvar_num(create_cvar("csdm_air_para_bypass", "1", FCVAR_NONE,
-        "Ignore the air speed cap while parachuting.", true, 0.0, true, 1.0),
+        "Use the separate parachute speed cap instead of the normal air cap.", true, 0.0, true, 1.0),
         g_iParaBypass);
+
+    bind_pcvar_float(create_cvar("csdm_air_para_maxspeed", "600.0", FCVAR_NONE,
+        "Horizontal parachute speed limit when csdm_air_para_bypass is 1. 0 means unlimited.", true, 0.0),
+        g_flParaMaxSpeed);
 
     RegisterHookChain(RG_CBasePlayer_Jump, "OnPlayerJump", false);
     RegisterHookChain(RG_CBasePlayer_PreThink, "OnPlayerPreThink", false);
 }
 
-public plugin_cfg()
-{
-    // К этому моменту Parachute+jump уже зарегистрировал свой квар.
-    g_pMapUseItem = get_cvar_pointer("map_use_item");
-}
-
 public client_connect(id)
 {
     g_iParachute[id] = 0;
+    g_flNextSearch[id] = 0.0;
 }
 
-public client_disconnected(id)
+// У Parachute+jump объект остаётся на игроке ещё некоторое время после посадки.
+// 0 и 1 — раскрытие и полёт. При быстром повторном прыжке код парашюта может
+// возобновить спуск с gravity 0.1, не успев сбросить анимацию складывания (2).
+stock bool:IsOpen(id, ent)
 {
-    g_iParachute[id] = 0;
+    if (get_entvar(ent, var_aiment) != id || get_entvar(ent, var_movetype) != MOVETYPE_FOLLOW
+        || (get_entvar(ent, var_flags) & FL_KILLME))
+        return false;
+
+    // Если owner не задан, привязку к игроку уже подтверждает aiment + FOLLOW.
+    new owner = get_entvar(ent, var_owner);
+    if (owner > 0 && owner != id)
+        return false;
+
+    new seq = get_entvar(ent, var_sequence);
+    if (seq == 0 || seq == 1)
+        return true;
+
+    return seq == 2 && floatabs(Float:get_entvar(id, var_gravity) - 0.1) < 0.001;
 }
 
-// Parachute+jump 2.0 создаёт info_target с классом parachute,
-// задаёт ему owner и aiment, а игроку при спуске задаёт гравитацию 0.1.
-stock bool:IsParachuting(id)
+stock FindOpenParachute(id, Float:now)
 {
-    if (!g_pMapUseItem)
-        return false;
-
-    new mode = get_pcvar_num(g_pMapUseItem);
-    if (mode != 1 && mode != 3)
-        return false;
-
-    if (Float:get_entvar(id, var_gravity) != 0.1)
-        return false;
-
-    // Не обходим все объекты каждый кадр. Повторно проверяем индекс,
-    // так как движок может выдать его другому объекту после удаления.
     new ent = g_iParachute[id];
-    if (!ent || !is_entity(ent) || !FClassnameIs(ent, "parachute")
-        || get_entvar(ent, var_owner) != id)
+    if (ent && is_entity(ent) && FClassnameIs(ent, "parachute")
+        && IsOpen(id, ent))
+        return ent;
+
+    g_iParachute[id] = 0;
+    if (now < g_flNextSearch[id] && floatabs(Float:get_entvar(id, var_gravity) - 0.1) >= 0.001)
+        return 0;
+
+    // На картах без парашюта не сканируем список объектов каждый кадр.
+    ent = 0;
+    while ((ent = find_ent_by_class(ent, "parachute")) > 0)
     {
-        ent = find_ent_by_owner(-1, "parachute", id);
-        g_iParachute[id] = ent;
+        if (IsOpen(id, ent))
+        {
+            g_iParachute[id] = ent;
+            return ent;
+        }
     }
 
-    return (ent > 0 && get_entvar(ent, var_aiment) == id
-        && get_entvar(ent, var_movetype) == MOVETYPE_FOLLOW);
+    g_flNextSearch[id] = now + 0.05;
+    return 0;
 }
 
 public OnPlayerPreThink(id)
@@ -80,26 +95,44 @@ public OnPlayerPreThink(id)
     if (!is_user_alive(id))
         return HC_CONTINUE;
 
-    if (g_flAirMaxSpeed <= 0.0 || (get_entvar(id, var_flags) & FL_ONGROUND))
+    if (get_entvar(id, var_flags) & FL_ONGROUND)
+    {
+        g_flNextSearch[id] = 0.0;
+        return HC_CONTINUE;
+    }
+
+    if (g_flAirMaxSpeed <= 0.0 && (!g_iParaBypass || g_flParaMaxSpeed <= 0.0))
         return HC_CONTINUE;
 
     new Float:velocity[3];
     get_entvar(id, var_velocity, velocity);
-
-    // Сохраняем условие из версии 1.3 для нулевой вертикальной скорости.
     if (velocity[2] == 0.0)
         return HC_CONTINUE;
 
+    new bool:useHeld = (get_entvar(id, var_button) & IN_USE) != 0;
+    if (!useHeld || velocity[2] > 0.0)
+        g_flNextSearch[id] = 0.0;
+
     new Float:speedSq = velocity[0] * velocity[0] + velocity[1] * velocity[1];
-    if (speedSq <= g_flAirMaxSpeed * g_flAirMaxSpeed)
+    new bool:overAir = g_flAirMaxSpeed > 0.0 && speedSq > g_flAirMaxSpeed * g_flAirMaxSpeed;
+    new bool:overPara = g_flParaMaxSpeed > 0.0 && speedSq > g_flParaMaxSpeed * g_flParaMaxSpeed;
+
+    // Ищем парашют только когда от него зависит решение об ограничении.
+    if (!overAir && !(g_iParaBypass && overPara))
         return HC_CONTINUE;
 
-    // Само нажатие +use не освобождает от ограничения.
-    new buttons = get_entvar(id, var_button);
-    if (g_iParaBypass && (buttons & IN_USE) && velocity[2] < 0.0 && IsParachuting(id))
+    new Float:limit = g_flAirMaxSpeed;
+    if (g_iParaBypass && useHeld && velocity[2] < 0.0 && FindOpenParachute(id, get_gametime()))
+    {
+        if (!overPara)
+            return HC_CONTINUE;
+
+        limit = g_flParaMaxSpeed;
+    }
+    else if (!overAir)
         return HC_CONTINUE;
 
-    new Float:factor = g_flAirMaxSpeed / floatsqroot(speedSq);
+    new Float:factor = limit / floatsqroot(speedSq);
     velocity[0] *= factor;
     velocity[1] *= factor;
     set_entvar(id, var_velocity, velocity);
